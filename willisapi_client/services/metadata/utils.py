@@ -15,6 +15,7 @@ from .language_choices import (
     LANGUAGE_CHOICES,
 )
 from dateutil import parser
+from willisapi_client.willisapi_client import redact_key
 
 ALLOWED_COA_NAMES = ["MADRS", "YMRS", "PHQ-9", "GAD-7", "HAM-D17", "HAMD17"]
 
@@ -587,7 +588,11 @@ class UploadUtils:
             res_json = response.json()
 
         except Exception as ex:
-            return {"upload_status": "Failed", "error": str(ex), "response": None}
+            return {
+                "upload_status": "Failed",
+                "error": redact_key(ex, api_key),
+                "response": None,
+            }
         else:
             if response.status_code not in [200, 201]:
                 return {"upload_status": "Failed", "error": res_json, "response": None}

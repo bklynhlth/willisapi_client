@@ -1,7 +1,11 @@
 import os
 import requests
 
-from willisapi_client.willisapi_client import WillisapiClient, authorization_header
+from willisapi_client.willisapi_client import (
+    WillisapiClient,
+    authorization_header,
+    redact_key,
+)
 from willisapi_client.logging_setup import logger as logger
 
 
@@ -41,7 +45,10 @@ def archive_metadata_csv(
             "upload_type": upload_type,
         }
         res = requests.post(
-            wc.get_csv_archive_url(), headers=_archive_headers(api_key), json=payload
+            wc.get_csv_archive_url(),
+            headers=_archive_headers(api_key),
+            json=payload,
+            timeout=(10, 300),
         )
         if res.status_code != 201:
             logger.warning(f"CSV archive init failed: {res.status_code} {res.text}")
@@ -59,7 +66,10 @@ def archive_metadata_csv(
 
         with open(csv_path, "rb") as f:
             put_res = requests.put(
-                presigned, data=f, headers={"Content-Type": content_type}
+                presigned,
+                data=f,
+                headers={"Content-Type": content_type},
+                timeout=(10, 300),
             )
         if put_res.status_code not in (200, 204):
             logger.warning(f"CSV archive S3 upload failed: {put_res.status_code}")
@@ -68,7 +78,7 @@ def archive_metadata_csv(
 
         return record_id
     except Exception as ex:
-        logger.warning(f"CSV archive error: {ex}")
+        logger.warning(f"CSV archive error: {redact_key(ex, api_key)}")
         return None
 
 
@@ -89,8 +99,9 @@ def finalize_metadata_csv(
             wc.get_csv_archive_finalize_url(record_id),
             headers=_archive_headers(api_key),
             json=payload,
+            timeout=(10, 300),
         )
         if res.status_code != 200:
             logger.warning(f"CSV archive finalize failed: {res.status_code} {res.text}")
     except Exception as ex:
-        logger.warning(f"CSV archive finalize error: {ex}")
+        logger.warning(f"CSV archive finalize error: {redact_key(ex, api_key)}")

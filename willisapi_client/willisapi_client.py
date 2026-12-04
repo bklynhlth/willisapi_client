@@ -2,6 +2,27 @@ import setuptools
 import math
 
 
+def clean_api_key(key: str) -> str:
+    """``key`` without surrounding whitespace (e.g. a key file's newline).
+
+    A control character left inside would make ``requests`` fail with an error
+    that quotes the whole key, so it is refused with a message that doesn't.
+    """
+    key = (key or "").strip()
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in key):
+        from willisapi_client.exceptions import WillisException
+
+        raise WillisException("400", "Invalid API key format.")
+    return key
+
+
+def redact_key(text, key: str) -> str:
+    """``text`` as a string, with ``key`` masked so errors can be logged."""
+    text = str(text)
+    key = (key or "").strip()
+    return text.replace(key, "***") if key else text
+
+
 def authorization_header(key: str) -> str:
     """The ``Authorization`` value for ``key``.
 
@@ -9,6 +30,7 @@ def authorization_header(key: str) -> str:
     as ``ApiKey <key>``; anything else is a personal access token, sent as
     ``token <key>``.
     """
+    key = clean_api_key(key)
     parts = key.split(".")
     if len(parts) == 3 and key.startswith("eyJ"):
         return f"ApiKey {key}"
