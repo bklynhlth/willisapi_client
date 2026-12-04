@@ -443,7 +443,7 @@ class TestStopAfterFailedPart:
         stop = threading.Event()
         part = {
             "number": 1,
-            "presigned": "https://s3/1",
+            "presigned": "https://bkt.s3.amazonaws.com/1",
             "checksum": "c",
             "recording": str(f),
             "offset": 0,

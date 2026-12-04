@@ -394,6 +394,7 @@ def _coa_upload(api_key: str, json_path: str, action: str = "c", **kwargs) -> di
                     else {}
                 ),
             },
+            timeout=(10, 300),
         )
         summary = response.json()
     except Exception as ex:
@@ -486,7 +487,9 @@ def _coa_upload(api_key: str, json_path: str, action: str = "c", **kwargs) -> di
         # incomplete (to be sent again with u.ow) instead of leaving it pending.
         try:
             confirmed = build_retry_session().patch(
-                wc.get_coa_upload_confirm_url(record_id), headers=headers
+                wc.get_coa_upload_confirm_url(record_id),
+                headers=headers,
+                timeout=(10, 300),
             )
             result = confirmed.json()
         except Exception as ex:

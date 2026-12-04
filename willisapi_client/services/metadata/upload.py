@@ -6,6 +6,7 @@ import mimetypes
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 # The server signs presigned URLs with Content-Types guessed from Python's
 # built-in mimetypes table (on Linux), so the client must produce identical
@@ -35,6 +36,18 @@ from willisapi_client.services.metadata.archive import (
 )
 
 VALID_SCORE_TYPES = ["rater", "reviewer"]
+
+_NOT_S3 = "not uploaded, the upload link is not an https link on AWS S3"
+
+
+def _is_s3_url(url) -> bool:
+    """Whether ``url`` is an https link on AWS S3, where presigned URLs point."""
+    try:
+        parts = urlsplit(str(url or ""))
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    return parts.scheme == "https" and host.endswith(".amazonaws.com")
 
 
 class _FileSlice:
@@ -90,6 +103,10 @@ def _put_part_to_s3(part: dict):
     stop = part.get("stop")
     if stop is not None and stop.is_set():
         return f"part {part['number']} of {part['recording']}: skipped, an earlier part failed"
+    if not _is_s3_url(part["presigned"]):
+        if stop is not None:
+            stop.set()
+        return f"part {part['number']} of {part['recording']}: {_NOT_S3}"
     body = _FileSlice(part["recording"], part["offset"], part["length"])
     try:
         response = build_retry_session().put(
@@ -127,6 +144,8 @@ def _put_file_to_s3(file_presigned: dict):
     presigned = file_presigned.get("presigned")
     checksum = file_presigned.get("checksum")
     recording = file_presigned.get("recording")
+    if not _is_s3_url(presigned):
+        return f"{recording}: {_NOT_S3}"
     try:
         content_type, _ = _MIME_TYPES.guess_type(recording)
         if not content_type:
@@ -369,8 +388,30 @@ def processed_upload(api_key: str, csv_path: str, output_path: str, **kwargs):
                     # window, so uploading them sequentially risks the later
                     # files expiring (403). A thread pool sized to the CPU
                     # count keeps them within the window (I/O-bound work).
-                    files_to_upload = res.get("response", [])
+                    # Only files this row sent are opened, looked up by the
+                    # path the server echoes back, never opened from the reply.
+                    sent = {f["recording"]: f for f in files}
+                    files_to_upload = []
                     s3_errors = []
+                    for item in res.get("response") or []:
+                        own = (
+                            sent.get(item.get("recording"))
+                            if isinstance(item, dict)
+                            else None
+                        )
+                        if own is None:
+                            s3_errors.append(
+                                "The server named a file this row didn't send; "
+                                "it was not uploaded."
+                            )
+                            continue
+                        files_to_upload.append(
+                            {
+                                "presigned": item.get("presigned"),
+                                "checksum": own["checksum"],
+                                "recording": own["recording"],
+                            }
+                        )
                     if files_to_upload:
                         max_workers = min(len(files_to_upload), os.cpu_count() or 1)
                         with ThreadPoolExecutor(max_workers=max_workers) as executor:
