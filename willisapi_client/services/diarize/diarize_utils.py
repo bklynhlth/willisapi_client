@@ -47,7 +47,7 @@ class DiarizeUtils:
         ------------------------------------------------------------------------------------------------------
         """
         try:
-            response = requests.post(url, json=data, headers=headers)
+            response = requests.post(url, json=data, headers=headers, timeout=(10, 300))
             res_json = response.json()
         except (
             requests.exceptions.ConnectionError,
@@ -83,7 +83,7 @@ class DiarizeUtils:
         ------------------------------------------------------------------------------------------------------
         """
         try:
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=(10, 300))
             res_json = response.json()
         except (
             requests.exceptions.ConnectionError,

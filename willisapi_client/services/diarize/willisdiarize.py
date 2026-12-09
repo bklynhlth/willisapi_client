@@ -1,6 +1,6 @@
 from http import HTTPStatus
 
-from willisapi_client.willisapi_client import WillisapiClient
+from willisapi_client.willisapi_client import WillisapiClient, clean_api_key
 from willisapi_client.logging_setup import logger as logger
 from willisapi_client.services.diarize.diarize_utils import DiarizeUtils
 
@@ -27,7 +27,7 @@ def willis_diarize(key: str, file_path: str, **kwargs):
     wc = WillisapiClient(env=kwargs.get("env"))
     url = wc.get_diarize()
     headers = wc.get_headers()
-    headers["Authorization"] = key
+    headers["Authorization"] = clean_api_key(key)
     corrected_transcript = None
 
     if not DiarizeUtils.is_valid_file_path(file_path):
