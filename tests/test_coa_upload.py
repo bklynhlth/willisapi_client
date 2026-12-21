@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import pytest
 from unittest.mock import MagicMock, patch
@@ -157,6 +158,66 @@ class TestCOAUpload:
         with patch.object(MODULE, "archive_metadata_csv", return_value=None):
             err = failure_of("key", write(tmp_path, odm()))
         assert err.code == "503"
+
+    def _uploaded_json(self, tmp_path, data, **kwargs):
+        """The JSON ``coa_upload`` hands to the archive step, and the path it used."""
+        seen = {}
+
+        def archive(api_key, path, *args, **kw):
+            with open(path) as f:
+                seen["json"], seen["path"] = json.load(f), path
+            return None
+
+        with patch.object(MODULE, "archive_metadata_csv", side_effect=archive):
+            coa_upload("key", write(tmp_path, data), raise_error=False, **kwargs)
+        return seen
+
+    def test_sigma_is_sent_as_madrs_and_the_file_is_left_alone(self, tmp_path):
+        for sent, expected in (("F.SIGMA", "F.MADRS"), ("sigma", "MADRS")):
+            data = odm()
+            form = data["ClinicalData"][0]["SubjectData"][0]["StudyEventData"][0][
+                "FormData"
+            ][0]
+            form["FormOID"] = sent
+            path = write(tmp_path, data)
+
+            seen = self._uploaded_json(tmp_path, data)
+
+            uploaded = seen["json"]["ClinicalData"][0]["SubjectData"][0][
+                "StudyEventData"
+            ][0]["FormData"][0]
+            assert uploaded["FormOID"] == expected
+            assert seen["path"] != path
+            assert seen["path"].endswith("coa.json")
+            assert (
+                json.load(open(path))["ClinicalData"][0]["SubjectData"][0][
+                    "StudyEventData"
+                ][0]["FormData"][0]["FormOID"]
+                == sent
+            )
+            assert not os.path.exists(os.path.dirname(seen["path"]))
+
+    def test_a_json_with_no_sigma_is_uploaded_as_it_is(self, tmp_path):
+        data = odm()
+        path = write(tmp_path, data)
+
+        seen = self._uploaded_json(tmp_path, data)
+
+        assert seen["path"] == path
+
+    def test_attachments_are_found_under_either_item_group_name(self, tmp_path):
+        recording = tmp_path / "a.mp4"
+        recording.write_bytes(b"audio")
+        data = odm(attachments=[("IT.RECORDING_PATH.0", str(recording))])
+        for name in ("IG_ATTACHMENTS", "IG.ATTACHMENTS"):
+            groups = data["ClinicalData"][0]["SubjectData"][0]["StudyEventData"][0][
+                "FormData"
+            ][0]["ItemGroupData"]
+            groups[1]["ItemGroupOID"] = name
+
+            paths = COAUploadUtils(data).attachment_paths()
+
+            assert paths == [("IT.RECORDING_PATH.0", str(recording))], name
 
     @patch.object(MODULE, "_put_file_to_s3", return_value=None)
     @patch.object(MODULE, "build_retry_session")
@@ -514,9 +575,7 @@ class TestSameContentFiles:
 
 class TestRaiseErrorFlag:
     def test_raise_error_false_returns_the_failure_summary(self, tmp_path):
-        res = coa_upload(
-            "key", write(tmp_path, odm()), action="rc", raise_error=False
-        )
+        res = coa_upload("key", write(tmp_path, odm()), action="rc", raise_error=False)
         assert res["status"] == "FAILED"
         assert res["code"] == "400"
         assert res["message"] == "Invalid request. Please check the request payload."
