@@ -3,6 +3,8 @@ import hashlib
 import json
 import math
 import os
+import shutil
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -63,6 +65,11 @@ REQUIRED_BY_ACTION = {
     "u": (),
     "u.ow": ("StudyEventOID",),
 }
+
+
+# FormOIDs Medidata shares under another name, by the name Willis knows the COA by
+# (SIGMA is its FormOID for MADRS). Mapped in the JSON before anything is sent.
+FORM_OIDS = {"SIGMA": "MADRS"}
 
 
 ERROR_MESSAGES = {
@@ -158,6 +165,26 @@ class COAUploadUtils:
                     for form in forms:
                         yield subject, event, form
 
+    def map_form_oids(self) -> bool:
+        """Rename each FormOID listed in ``FORM_OIDS`` (``F.SIGMA`` and ``SIGMA`` alike)
+        in place, keeping its ``F.`` prefix. True when any was renamed.
+        """
+        changed = False
+        for _, _, form in self.records():
+            head, dot, tail = str((form or {}).get("FormOID") or "").partition(".")
+            renamed = FORM_OIDS.get((tail if dot else head).strip().upper())
+            if renamed:
+                form["FormOID"] = f"{head}.{renamed}" if dot else renamed
+                changed = True
+        return changed
+
+    @staticmethod
+    def is_attachments(group: dict) -> bool:
+        """Whether an item group is the attachments one: ``IG_ATTACHMENTS``, or
+        ``IG.ATTACHMENTS`` as it used to be written.
+        """
+        return str(group.get("ItemGroupOID")).replace(".", "_") == "IG_ATTACHMENTS"
+
     def validate(self, action: str) -> list:
         """Every problem found, so they can be fixed in one go."""
         errors = []
@@ -199,7 +226,7 @@ class COAUploadUtils:
         found = []
         for _, _, form in self.records():
             for group in (form or {}).get("ItemGroupData") or []:
-                if group.get("ItemGroupOID") != "IG.ATTACHMENTS":
+                if not self.is_attachments(group):
                     continue
                 for item in group.get("ItemData") or []:
                     oid = str(item.get("ItemOID", ""))
@@ -216,7 +243,7 @@ class COAUploadUtils:
         found = {}
         for position, (_, _, form) in enumerate(self.records()):
             for group in (form or {}).get("ItemGroupData") or []:
-                if group.get("ItemGroupOID") != "IG.ATTACHMENTS":
+                if not self.is_attachments(group):
                     continue
                 for item in group.get("ItemData") or []:
                     found[(position, str(item.get("ItemOID", "")))] = item.get("Value")
@@ -310,6 +337,9 @@ def _coa_upload(api_key: str, json_path: str, action: str = "c", **kwargs) -> di
     Every 4xx/5xx raises ``WillisException`` (``status_code``, ``message``,
     ``errors``, ``summary``) instead of returning; ``coa_upload`` can turn that
     back into a returned summary.
+
+    Medidata's FormOID ``SIGMA`` is sent as ``MADRS`` (``FORM_OIDS``). The file at
+    ``json_path`` is left as it is; the renamed copy is what is uploaded.
     """
     normalized = ACTIONS.get(str(action).strip().lower())
     if normalized is None or normalized not in SUPPORTED_ACTIONS:
@@ -327,6 +357,7 @@ def _coa_upload(api_key: str, json_path: str, action: str = "c", **kwargs) -> di
         raise _failed("The JSON file must contain an object.")
 
     utils = COAUploadUtils(data)
+    renamed = utils.map_form_oids()
     errors = utils.validate(normalized)
     paths = {}
     for oid, path in utils.attachment_paths():
@@ -353,15 +384,27 @@ def _coa_upload(api_key: str, json_path: str, action: str = "c", **kwargs) -> di
     env = kwargs.get("env")
     # The JSON goes to S3 first; the API reads it back from there.
     failure = {}
-    record_id = archive_metadata_csv(
-        api_key,
-        json_path,
-        0,
-        upload_type="coa_json",
-        env=env,
-        content_type="application/json",
-        failure=failure,
-    )
+    # The API reads the JSON back from S3, so a renamed FormOID has to be in the file
+    # that is uploaded: a copy with the same name goes in a temporary folder.
+    upload_path, mapped_dir = json_path, None
+    try:
+        if renamed:
+            mapped_dir = tempfile.mkdtemp()
+            upload_path = os.path.join(mapped_dir, os.path.basename(json_path))
+            with open(upload_path, "w") as f:
+                json.dump(data, f)
+        record_id = archive_metadata_csv(
+            api_key,
+            upload_path,
+            0,
+            upload_type="coa_json",
+            env=env,
+            content_type="application/json",
+            failure=failure,
+        )
+    finally:
+        if mapped_dir:
+            shutil.rmtree(mapped_dir, ignore_errors=True)
     if not record_id:
         # The archive endpoint answers a rejected token with 403 and an
         # AuthenticationFailed body, and a missing permission with a plain 403.
